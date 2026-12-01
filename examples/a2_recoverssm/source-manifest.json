@@ -1,0 +1,66 @@
+{
+  "commit": "382dcb27e0af58e95c845d102de9e9d280ca939b",
+  "pr": 21568,
+  "files": [
+    [
+      "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/gdn_recoverssm_test_utils.py",
+      10300,
+      "8d19795d71cc88afebc19688a11fceebcb94e60f6751bd27696cfa411673792d",
+      "224d142ae3b895b5d9dd8eec8b9a9b3cce281b0e"
+    ],
+    [
+      "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_compact_conv_state_npu.py",
+      2953,
+      "6bcae85f4d367cc3f3da7600e29feec0ac5d8d80a8eaf2c513dbbaf96bdcac79",
+      "5dfc442d763154e5bd49dc12d5f30b3c3f14a469"
+    ],
+    [
+      "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_gdn_recoverssm_commit_npu.py",
+      8364,
+      "52ba279f98a9b335d5f9b3694356e6ea7bb0618119265b62dbd2e7bda6f1bcaf",
+      "4a2dc73ce474f86c6edc42a3912b183f8350ad8e"
+    ],
+    [
+      "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_gdn_recoverssm_verify_npu.py",
+      6480,
+      "a6c949d521e33f42685add81f6554910334c6087e5f45aa0c8099fcf0e7b8ded",
+      "8b7ddabd5a49ad4f68f62ccaa5c71074d6401376"
+    ],
+    [
+      "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_prepare_commit_plan_npu.py",
+      2967,
+      "e0026e345899fb5665fc0966a209e8ae37fd5eab75448942f98f065f3eb7fccf",
+      "734c2c325f6eda13375860005782b82c8fb760e5"
+    ],
+    [
+      "vllm_ascend/ops/triton/gdn/__init__.py",
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    ],
+    [
+      "vllm_ascend/ops/triton/gdn/gdn_recoverssm_commit.py",
+      18879,
+      "2415290516c4dd8bbea10e209d45f0bc8cc3b2b3ca8472ad13bce6370aa14c74",
+      "b6f42084cf5e4f2b62b5c9a02a72b842bbc4629b"
+    ],
+    [
+      "vllm_ascend/ops/triton/gdn/gdn_recoverssm_verify.py",
+      12976,
+      "074c8ff4ab0453a25ae3356aa941b6cfe5a67b522161d2ed590174d64d3213bc",
+      "4c7fd0717f11af09362b431b79d469d096fb7966"
+    ],
+    [
+      "vllm_ascend/ops/triton/mamba/compact_conv_state.py",
+      5958,
+      "bd90cbe0c5f6f79768e3baf9125ed60bd84e655f546573bb27605cc4e8546138",
+      "5f56f191d0fc24b38646816e5fa64e60dca31a08"
+    ],
+    [
+      "vllm_ascend/ops/triton/mamba/prepare_commit_plan.py",
+      5620,
+      "0e2fb0cb3b16a78f311edcec8f227ba900ec1efb600cd2045d121bb70e659dab",
+      "2b6456279ad7f3ae8603a956d784a77a5b1091aa"
+    ]
+  ]
+}
