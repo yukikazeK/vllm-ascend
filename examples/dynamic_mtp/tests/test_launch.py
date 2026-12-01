@@ -40,6 +40,13 @@ class LauncherTests(unittest.TestCase):
                 args[index] = replacement
                 serving_args(args)
 
+    def test_tp2_requires_explicit_experimental_opt_in(self):
+        args = self.args.copy()
+        args[3] = "2"
+        self.assertEqual(serving_args(args, experimental_tp2=True), args)
+        with self.assertRaises(ValueError):
+            serving_args(args + ["--data-parallel-size", "2"], experimental_tp2=True)
+
     def test_rejects_out_of_range_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             policy = Path(tmp) / "test.json"

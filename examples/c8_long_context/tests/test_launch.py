@@ -133,6 +133,24 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(opts.batch_budget, 8384)
         self.assertEqual(self.options("--batch-budget", "8192").batch_budget, 8192)
 
+    def test_experimental_tp2_launch_and_fold_opt_in(self):
+        opts = self.options("--tensor-parallel-size", "2")
+        self.assertEqual(opts.batch_budget, 8192)
+        self.assertEqual(opts.fold, "off")
+        cmd = launch.build_command(opts, self.model, self.run)
+        self.assertIn("--experimental-tp2", cmd[:cmd.index("--")])
+        args = cmd[cmd.index("--") + 1:]
+        self.assertEqual(launch.load_dynamic_launcher().serving_args(args, experimental_tp2=True), args)
+        with self.assertRaises(ValueError):
+            launch.load_dynamic_launcher().serving_args(args)
+        env = launch.build_env(opts, self.model, self.run, self.sources, {"ASCEND_RT_VISIBLE_DEVICES": "0,1"})
+        self.assertEqual(env["C8_FOLD"], "0")
+        self.assertEqual(env["QWEN_HYBRID_SPARSE_EXPERIMENTAL_TP2"], "1")
+        on = self.options("--tensor-parallel-size", "2", "--fold", "on")
+        self.assertEqual(launch.build_env(on, self.model, self.run, self.sources, {})["C8_FOLD"], "1")
+        with self.assertRaises(ValueError):
+            launch.build_env(opts, self.model, self.run, self.sources, {"ASCEND_RT_VISIBLE_DEVICES": "0,0"})
+
     def test_run_environment_isolated_and_portable(self):
         opts = self.options()
         env = launch.build_env(opts, self.model, self.run, self.sources, {
@@ -152,7 +170,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(env["C8_FOLD_WIDTHS"], "4")
         self.assertEqual(launch.build_env(self.options("--validate-fold"), self.model, self.run,
                                          self.sources, {})["C8_FOLD_VALIDATE"], "1")
-        with self.assertRaisesRegex(ValueError, "exactly one NPU"):
+        with self.assertRaisesRegex(ValueError, "exactly 1 distinct NPU"):
             launch.build_env(opts, self.model, self.run, self.sources, {"ASCEND_RT_VISIBLE_DEVICES": "0,1"})
 
     def test_default_policy_is_valid(self):

@@ -302,7 +302,7 @@ class GroupingTests(unittest.TestCase):
                            (grouping.TARGET[0], replace(self.specs[grouping.TARGET[0]], num_kv_heads=8))):
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 grouping.plan_groups(self.module, self.config, {**self.specs, name: spec})
-        self.config.parallel_config.tensor_parallel_size = 2
+        self.config.parallel_config.tensor_parallel_size = 4
         with self.assertRaisesRegex(RuntimeError, "TP1"):
             grouping.plan_groups(self.module, self.config, self.specs)
         with self.assertRaises(RuntimeError):

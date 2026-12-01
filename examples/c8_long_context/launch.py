@@ -157,10 +157,10 @@ def validate_model(model):
 
 def build_command(opts, model, run):
     command = [sys.executable, str(DYNAMIC / "launch.py"), "--state-dir", str(run / "dynamic"),
-               "--gdn-k2-indexing", "--gdn-prefill-grouping", "--policy", str(opts.policy.resolve()), "--",
+               "--gdn-k2-indexing", "--gdn-prefill-grouping", "--policy", str(opts.policy.resolve()), *(["--experimental-tp2"] if opts.tensor_parallel_size == 2 else []), "--",
                "serve", str(model), "--served-model-name", opts.served_model_name or model.name,
                "--host", opts.host, "--port", str(opts.port),
-               "--tensor-parallel-size", "1", "--data-parallel-size", "1", "--pipeline-parallel-size", "1",
+               "--tensor-parallel-size", str(opts.tensor_parallel_size), "--data-parallel-size", "1", "--pipeline-parallel-size", "1",
                "--prefill-context-parallel-size", "1", "--decode-context-parallel-size", "1",
                "--dtype", "bfloat16", "--quantization", "ascend", "--kv-cache-dtype", "int8",
                "--kv-cache-dtype-skip-layers", "0", "--max-model-len", str(MAX_MODEL_LEN),
@@ -184,11 +184,14 @@ def build_env(opts, model, run, sources, inherited=None):
     for key in ("VLLM_ENABLE_STARTUP_PLAN", "VLLM_SERVER_DEV_MODE", "ASCEND_LAUNCH_BLOCKING", "C8_ND_DIAG",
                 "C8_TEST_TIER_FILE", "C8_PREFILL_MEMORY_AUDIT", "C8_FOLD_QUALITY_STEPS",
                 "C8_FOLD_QUALITY_LAYERS", "C8_FOLD_REL_L2_MAX", "DYN_FULL_ROOT", "DYN_FULL_POLICY",
-                "MTP_K2_TARGET_EXACT", "MTP_GDN_EXACT_K2", "CAPACITY_AUDIT_DIR", "CAPACITY_DYNAMIC_RUNTIME"):
+                "MTP_K2_TARGET_EXACT", "MTP_GDN_EXACT_K2", "CAPACITY_AUDIT_DIR", "CAPACITY_DYNAMIC_RUNTIME",
+                "C8_FOLD_EXPERIMENTAL_TP2", "QWEN_HYBRID_SPARSE_EXPERIMENTAL_TP2"):
         env.pop(key, None)
-    visible = env.get("ASCEND_RT_VISIBLE_DEVICES", "0")
-    if not visible.isdecimal():
-        raise ValueError("ASCEND_RT_VISIBLE_DEVICES must designate exactly one NPU index")
+    visible = env.get("ASCEND_RT_VISIBLE_DEVICES", "0,1" if opts.tensor_parallel_size == 2 else "0")
+    devices = visible.split(",")
+    if (len(devices) != opts.tensor_parallel_size or any(not x.isdecimal() for x in devices)
+            or len({int(x) for x in devices}) != len(devices)):
+        raise ValueError(f"ASCEND_RT_VISIBLE_DEVICES must designate exactly {opts.tensor_parallel_size} distinct NPU indices")
     env["ASCEND_RT_VISIBLE_DEVICES"] = visible
     previous = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(HERE / "runtime") + (os.pathsep + previous if previous else "")
@@ -199,7 +202,9 @@ def build_env(opts, model, run, sources, inherited=None):
         "PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True", "VLLM_CACHE_ROOT": str(run / "compile-cache"),
         "C8_CHECKPOINT": str(model), "C8_AUDIT_RUN": str(run / "audit"), "C8_ND_RUN": "1",
         "C8_PREFILL_FUSED_GATHER": "1", "C8_PREFILL_LSE": "1", "C8_GROUPING": "1",
-        "QWEN_HYBRID_SPARSE_RETENTION": "1", "C8_FOLD": "1", "C8_FOLD_MAX_REQS": "8", "C8_FOLD_WIDTHS": "4",
+        "QWEN_HYBRID_SPARSE_RETENTION": "1", "C8_FOLD": "1" if opts.fold == "on" else "0", "C8_FOLD_MAX_REQS": "8", "C8_FOLD_WIDTHS": "4",
+        "C8_FOLD_EXPERIMENTAL_TP2": "1" if opts.tensor_parallel_size == 2 else "0",
+        "QWEN_HYBRID_SPARSE_EXPERIMENTAL_TP2": "1" if opts.tensor_parallel_size == 2 else "0",
         "C8_FOLD_VALIDATE": "1" if opts.validate_fold else "0",
         "C8_GROUPING_ASCEND_ROOT": str(sources["vllm_ascend"].parent),
     })
@@ -214,10 +219,20 @@ def parse_args(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--served-model-name")
-    parser.add_argument("--batch-budget", type=int, choices=BATCH_BUDGETS, default=8384)
+    parser.add_argument("--tensor-parallel-size", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--fold", choices=("on", "off"), default=None, help="TP1 defaults on; experimental TP2 defaults off pending workload choice.")
+    parser.add_argument("--batch-budget", type=int, choices=BATCH_BUDGETS, default=None)
     parser.add_argument("--validate-fold", action="store_true", help="Capture opt-in numerical diagnostic snapshots")
     parser.add_argument("--verify-only", action="store_true", help="Check compatibility without starting a service")
     args = parser.parse_args(argv)
+    if args.fold is None:
+        args.fold = "on" if args.tensor_parallel_size == 1 else "off"
+    if args.batch_budget is None:
+        args.batch_budget = 8384 if args.tensor_parallel_size == 1 else 8192
+    if args.tensor_parallel_size == 2 and args.batch_budget != 8192:
+        parser.error("experimental TP2 currently uses the validated 8192-token budget")
+    if args.validate_fold and args.fold != "on":
+        parser.error("--validate-fold requires --fold on")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     return parser, args
@@ -240,7 +255,7 @@ def main(argv=None):
         # Validate the exact CLI and environment without creating a run in verify-only mode.
         prospective = opts.state_dir.resolve() / "compatibility-check"
         probe_command = build_command(opts, model, prospective)
-        dynamic.serving_args(probe_command[probe_command.index("--") + 1:])
+        dynamic.serving_args(probe_command[probe_command.index("--") + 1:], experimental_tp2=opts.tensor_parallel_size == 2)
         build_env(opts, model, prospective, sources)
         if opts.verify_only:
             print(f"Compatibility verified: {len(expected_sources())} installed source files; CANN {CANN_RELEASE}; model geometry and policy")
@@ -256,7 +271,7 @@ def main(argv=None):
         env = build_env(opts, model, run, sources)
         command = build_command(opts, model, run)
         (run / "launch-config.json").write_text(json.dumps({"command": command, "policy": policy,
-            "batch_budget": opts.batch_budget, "source_packages": {k: str(v) for k, v in sources.items()},
+            "batch_budget": opts.batch_budget, "tensor_parallel_size": opts.tensor_parallel_size, "fold": opts.fold, "source_packages": {k: str(v) for k, v in sources.items()},
             "cann": CANN_RELEASE, "diagnostic_snapshots": opts.validate_fold}, indent=2) + "\n")
     except (ValueError, OSError, argparse.ArgumentError, metadata.PackageNotFoundError) as exc:
         parser.error(str(exc))

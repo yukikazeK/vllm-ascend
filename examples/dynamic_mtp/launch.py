@@ -41,7 +41,7 @@ def validate_policy(path):
     return policy
 
 
-def serving_args(command):
+def serving_args(command, *, experimental_tp2=False):
     if len(command) < 2 or command[0] != "serve" or command[1].startswith("-"):
         raise ValueError("pass vllm arguments as: -- serve MODEL [options]")
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
@@ -53,8 +53,9 @@ def serving_args(command):
     settings, rest = parser.parse_known_args(command[2:])
     for flag in PARALLEL_FLAGS:
         values = getattr(settings, flag[2:].replace("-", "_"))
-        if values and any(value != 1 for value in values):
-            raise ValueError(f"{flag} must be 1; run separate TP1 processes for two cards")
+        allowed = (1, 2) if experimental_tp2 and flag == "--tensor-parallel-size" else (1,)
+        if values and any(value not in allowed for value in values):
+            raise ValueError(f"{flag} must be one of {allowed}; TP2 requires explicit experimental opt-in")
     if settings.async_scheduling is not False:
         raise ValueError("dynamic MTP requires --no-async-scheduling")
     if any(arg == "--enforce-eager" or arg.startswith(("-cc.", "--compilation-config."))
@@ -138,13 +139,14 @@ def main():
         "--gdn-prefill-grouping", action="store_true",
         help="Group large multi-sequence GDN prefills to reduce the workspace peak.",
     )
+    parser.add_argument("--experimental-tp2", action="store_true", help="Opt in to the separately validated TP2 C8 experiment.")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     try:
         command = options.command
         if command and command[0] == "--":
             command = command[1:]
-        serving_args(command)
+        serving_args(command, experimental_tp2=options.experimental_tp2)
         exe = shutil.which("vllm")
         if not exe:
             raise ValueError("vllm must be on PATH in the same Python environment as this launcher")

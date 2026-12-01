@@ -21,7 +21,7 @@ def event(name,**fields):
         _probe_pending = False
     else:
         return
-    with (root/'trace.jsonl').open('a') as f:print(json.dumps({'t':time.monotonic(),'event':name,**fields}),file=f)
+    with (root/'trace.jsonl').open('a') as f:print(json.dumps({'t':time.monotonic(),'pid':os.getpid(),'event':name,**fields}),file=f)
 
 def select(worker,scheduler_output):
     # Synchronous TP1/DP1 experiment. Skipped requests have no fresh drafter KV.

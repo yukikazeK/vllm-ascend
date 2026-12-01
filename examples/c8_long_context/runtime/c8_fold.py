@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verified primitive folded GQA LSE-prefix + causal-tail service graph adapter.
 
-Opt-in only; capture TP1 uniform Q4 C1 by default. Graph replay uses existing
+Opt-in only; TP1 uniform Q4 C1 by default. TP2 local head sharding is an
+additional explicit experiment requiring C8_FOLD_EXPERIMENTAL_TP2=1.
+Graph replay uses existing
 V2 persistent slot_mapping, not newly allocated capture-only metadata buffers.
 """
 from dataclasses import dataclass, field
@@ -13,6 +15,29 @@ from typing import Any
 def enabled():return os.environ.get('C8_FOLD')=='1'
 def widths():return tuple(map(int,os.environ.get('C8_FOLD_WIDTHS','4').split(',')))
 def max_reqs():return int(os.environ.get('C8_FOLD_MAX_REQS','1'))
+
+
+def parallel_geometry(par):
+    """Only the verified TP1 and explicitly opted-in two-rank Qwen geometry.
+
+    Global head sizes are invariant; each TP2 rank owns exactly half of Q/K/V.
+    Fusing the query width into heads preserves the GQA ratio independently on
+    each rank, so no additional communication is needed in this operator.
+    """
+    if any(getattr(par,k,1)!=1 for k in ('pipeline_parallel_size',
+            'decode_context_parallel_size','prefill_context_parallel_size',
+            'data_parallel_size')):
+        return None
+    tp=getattr(par,'tensor_parallel_size',1)
+    if tp==1:
+        return (1,24,4,256)
+    if tp==2 and os.environ.get('C8_FOLD_EXPERIMENTAL_TP2')=='1':
+        return (2,12,2,256)
+    return None
+
+
+def geometry_fields(tp,hq,hk,d):
+    return {'tp_size':tp,'num_heads':hq,'num_kv_heads':hk,'head_size':d}
 
 
 def eligible(q_ends, actual_tokens, physical_tokens, allowed_widths=(4,), limit=1):
@@ -56,6 +81,10 @@ class FoldParams:
     snap:Any=None
     runtime_meta:Any=None
     proof_count:int=0
+    tp_size:int=1
+    num_heads:int=24
+    num_kv_heads:int=4
+    head_size:int=256
     @property
     def name(self):return self.layer_name
     def resolve(self, metadata):
@@ -78,13 +107,14 @@ class FoldParams:
             trace('fold_graph_replay_rejected',layer_name=self.layer_name,error=str(exc),
                 physical_queries=self.batch*self.width,actual_tokens=int(m.num_actual_tokens))
             raise
-        key=(self.batch,self.width,n)
+        key=(self.tp_size,self.batch,self.width,n)
         if key not in _REPLAY:
             _REPLAY.add(key)
             trace('fold_graph_replay',layer_name=self.layer_name,physical_queries=self.batch*self.width,
                   q_cumulative=list(m.actual_seq_lengths_q),q_lengths=[self.width],actual_tokens=int(m.num_actual_tokens),
                   kv_lengths=list(m.seq_lens_list)[:32],prefix_lens=pref[:32],real_requests=n,padded_requests=self.batch-n,
-                  slot_mapping_pointer_stable=True,slot_source=slot_info(m.slot_mapping))
+                  slot_mapping_pointer_stable=True,slot_source=slot_info(m.slot_mapping),
+                  **geometry_fields(self.tp_size,self.num_heads,self.num_kv_heads,self.head_size))
         if self.snap is not None and _quality_active() and self.proof_count<_proof_limit():self.runtime_meta=m
         else:self.runtime_meta=None
         return {'block_table':table,'actual_seq_lengths_kv':pref}
@@ -144,9 +174,10 @@ def fold_capture(module,self,query,metadata,output,layer,args_for_decode):
     # Validated scope only. Disable when split context, non-causal,
     # per-layer head geometry differs, noncontiguous slot source, or KV transfer.
     cfg=self.vllm_config;par=cfg.parallel_config
-    if shape is not None and (os.environ.get('C8_GROUPING')!='1' or any(getattr(par,k,1)!=1 for k in ('tensor_parallel_size','pipeline_parallel_size','decode_context_parallel_size','prefill_context_parallel_size','data_parallel_size')) or cfg.kv_transfer_config is not None):
+    geometry=parallel_geometry(par)
+    if shape is not None and (os.environ.get('C8_GROUPING')!='1' or geometry is None or cfg.kv_transfer_config is not None):
         shape=None;reason='unsupported_parallel_or_transfer'
-    elif shape is not None and ((self.num_heads,self.num_kv_heads,self.head_size)!=(24,4,256) or metadata.causal is not True or query.dtype!=torch.bfloat16):
+    elif shape is not None and ((self.num_heads,self.num_kv_heads,self.head_size)!=geometry[1:] or metadata.causal is not True or query.dtype!=torch.bfloat16):
         shape=None;reason='unsupported_head_geometry_or_dtype'
     elif shape is not None and (metadata.slot_mapping is None or metadata.slot_mapping.dtype not in (torch.int32,torch.int64) or metadata.slot_mapping.ndim!=1 or metadata.slot_mapping.numel()<physical or not metadata.slot_mapping.is_contiguous()):
         shape=None;reason='capture_slot_mapping_not_stable_shape'
@@ -156,12 +187,21 @@ def fold_capture(module,self,query,metadata,output,layer,args_for_decode):
         if key not in _CAPTURE:_CAPTURE.add(key);trace('fold_capture_fallback',layer_name=self._layer_name,physical_queries=physical,reason=reason,q_cumulative=list(metadata.actual_seq_lengths_q),actual_tokens=int(metadata.num_actual_tokens),slot_source=slot_info(metadata.slot_mapping))
         return False
     b,width=shape
+    tp,hq,hk,d=geometry
     # The V2 manager has completed its import by capture time; hooking here
     # avoids importing a partially initialized graph/attention module.
     install_quality_hook()
     if not hasattr(layer,'_c8_fold_masks') or width not in layer._c8_fold_masks:
         raise RuntimeError('Fold scale/mask cache not prepared before capture')
     base=args_for_decode(self,query,metadata,layer,physical,capture=True)
+    # Do not assume the TP2 scale was sliced: the loader audits the true
+    # rank shard, and this explicit shape guard prevents accidentally using
+    # an unsharded scale in the local folded tail or reference.
+    if (tuple(layer._c8_fold_k_scale.shape)!=(1,1,hk,d) or
+        tuple(layer._c8_fold_v_scale.shape)!=(1,1,hk,d) or
+        tuple(base['antiquant_scale'].shape)!=(2,hk,1,d) or
+        tuple(query.shape[1:])!=(hq,d)):
+        raise RuntimeError('C8 fold per-rank scale/query shape mismatch')
     # Dummy capture may have KV=Q or PAD_SLOT_ID. Prefix1 reads block0 and
     # dummy output is discarded. Real replay validates positive history.
     prefixes=[max(1,base['actual_seq_lengths_kv'][i*width]-1) for i in range(b)]
@@ -171,9 +211,10 @@ def fold_capture(module,self,query,metadata,output,layer,args_for_decode):
           'actual_seq_lengths_kv':prefixes,'softmax_lse_flag':True}
     k,v,block=base['key'],base['value'],base['block_size']
     prefix=torch.empty_like(packed);lse=torch.empty((b,self.num_heads*width,1,1),dtype=torch.float32,device=query.device)
-    ws=module.get_capture_resource(('c8.fold.fia.workspace',b,width),
+    ws=module.get_capture_resource(('c8.fold.fia.workspace',b,width,hq,hk,d),
           lambda:torch_npu._npu_fused_infer_attention_score_get_max_workspace(**args),self._use_max_workspace_for_fia_graph)
-    provider=FoldParams(self._layer_name,b,width,metadata.slot_mapping[:physical])
+    provider=FoldParams(self._layer_name,b,width,metadata.slot_mapping[:physical],
+                        tp_size=tp,num_heads=hq,num_kv_heads=hk,head_size=d)
     module.register_task(torch_npu.npu_fused_infer_attention_score.out,{**args,'workspace':ws,'out':[prefix,lse]},provider)
     result=_tail_merge(torch,query,k,v,provider.slot_view,layer,prefix,lse,b,width,self.num_heads,self.num_kv_heads,self.head_size,block)
     output[:physical].copy_(result)
@@ -182,10 +223,10 @@ def fold_capture(module,self,query,metadata,output,layer,args_for_decode):
         # Reference op is NOT captured; it runs after replay only under marker.
         qs=torch.empty_like(query[:physical]);ys=torch.empty_like(output[:physical]);qs.copy_(query[:physical]);ys.copy_(output[:physical])
         provider.snap=(qs,ys,k,v,block,base['antiquant_scale'])
-    key=('fold',b,width)
+    key=('fold',tp,b,width)
     if key not in _CAPTURE:
         _CAPTURE.add(key)
-        trace('fold_graph_capture',layer_name=self._layer_name,physical_queries=physical,requests=b,width=width,virtual_heads=self.num_heads*width,quality_snapshot=provider.snap is not None,slot_source=slot_info(provider.slot_view),source_contract='AscendBlockTables.__init__ persistent int32; inherited get_dummy_slot_mappings returns same allocation')
+        trace('fold_graph_capture',layer_name=self._layer_name,physical_queries=physical,requests=b,width=width,virtual_heads=self.num_heads*width,quality_snapshot=provider.snap is not None,slot_source=slot_info(provider.slot_view),source_contract='AscendBlockTables.__init__ persistent int32; inherited get_dummy_slot_mappings returns same allocation',**geometry_fields(tp,hq,hk,d))
     return True
 
 
@@ -197,6 +238,10 @@ def _validate_provider(provider):
     provider.runtime_meta=None
     q,out,k,v,block,scale=provider.snap
     n=int(m.num_actual_tokens);width=provider.width
+    hq,hk,d=provider.num_heads,provider.num_kv_heads,provider.head_size
+    if (tuple(q.shape[1:])!=(hq,d) or tuple(out.shape[1:])!=(hq,d) or
+        tuple(scale.shape)!=(2,hk,1,d)):
+        raise RuntimeError('C8 fold snapshot geometry changed before rank-local reference')
     # Match exact logical positions in actual per-group block table vs the
     # persistent physical slot mapping used by graph-captured tail gather.
     pos=torch.tensor([[l-width+j for j in range(width)] for l in m.seq_lens_list[:n//width]],dtype=torch.int64,device=q.device)
@@ -205,7 +250,7 @@ def _validate_provider(provider):
     padding_slots_ok=bool((provider.slot_view[n:provider.batch*width]<0).all()) if n<provider.batch*width else True
     f=flat_args(m,provider.batch*width,require_prepared=False)
     ref,_=torch_npu.npu_fused_infer_attention_score(query=q.unsqueeze(2),key=k,value=v,
-        **f,block_size=block,input_layout='BNSD',num_heads=24,num_key_value_heads=4,scale=256**-.5,
+        **f,block_size=block,input_layout='BNSD',num_heads=hq,num_key_value_heads=hk,scale=d**-.5,
         sparse_mode=0,antiquant_scale=scale,antiquant_mode=0)
     a=out[:n].float();r=ref[:n].squeeze(2).float()
     finite=bool(torch.isfinite(a).all() and torch.isfinite(r).all());rel=float((a-r).norm()/r.norm().clamp_min(1e-6)) if finite else None
@@ -214,7 +259,8 @@ def _validate_provider(provider):
     ok=slots_ok and padding_slots_ok and finite and rel<=limit
     provider.proof_count+=1
     trace('fold_live_quality',layer_name=provider.layer_name,physical_queries=provider.batch*width,actual_tokens=n,
-          kv_lens=list(m.seq_lens_list)[:n//width],slot_mapping_equals_live_block_table=slots_ok,padding_slots_ok=padding_slots_ok,real_requests=n//width,padded_requests=provider.batch-n//width,finite=finite,relative_l2=rel,max_abs=mx,limit=limit,ok=ok,diagnostic_stage='after_manager_submitted_replay_and_update')
+          kv_lens=list(m.seq_lens_list)[:n//width],slot_mapping_equals_live_block_table=slots_ok,padding_slots_ok=padding_slots_ok,real_requests=n//width,padded_requests=provider.batch-n//width,finite=finite,relative_l2=rel,max_abs=mx,limit=limit,ok=ok,diagnostic_stage='after_manager_submitted_replay_and_update',
+          **geometry_fields(provider.tp_size,hq,hk,d))
     if not ok:raise RuntimeError(f'C8 fold live same-cache numerical check failed: slot={slots_ok}, pad={padding_slots_ok}, finite={finite}, rel_l2={rel}')
 
 
