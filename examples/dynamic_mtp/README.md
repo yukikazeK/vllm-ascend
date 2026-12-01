@@ -25,7 +25,7 @@ python3 launch.py --state-dir /tmp/ascend-dynamic-mtp --policy policy.example.js
 
 ## 验证范围
 
-历史 910B4-1 真机测试覆盖 Qwen 27B W8A8、TP1、V2 同步调度和单机两个独立 TP1 实例。验证包含 K 切换、解码整图回放和逐 token 的定向正确性。自动选 K 仅在部分场景取得优势，持续高并发和首 token 尾延迟仍应按业务测试。示例策略来自测过的输入与并发档位，长输入和不同模型需要自行标定。TP2、异步调度以及与磁盘前缀恢复同时使用仍待验证。
+历史 910B4-1 真机测试覆盖 Qwen 27B W8A8、TP1、V2 同步调度和单机两个独立 TP1 实例。验证包含 K 切换、解码整图回放和逐 token 的定向正确性。自动选 K 仅在部分场景取得优势，持续高并发和首 token 尾延迟仍应按业务测试。示例策略来自测过的输入与并发档位，长输入和不同模型需要自行标定。普通动态策略的 TP2 全场景验收、异步调度以及与磁盘前缀恢复同时使用仍待验证。本实验分支新增显式 `--experimental-tp2`，供 C8 双卡受控验证使用；W8A8/C8 固定 K 检查与 Fold 对照详见 [TP2 验证记录](../c8_long_context/TP2_VALIDATION.zh-CN.md)。默认仍限制 TP1。
 
 本地测试可运行 `python3 -m unittest discover -s tests -v`。
 

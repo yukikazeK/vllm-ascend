@@ -2,7 +2,7 @@
 
 这是基于 vLLM/vLLM-Ascend **0.30.0**、CANN **9.2.1** 的独立实验启动入口。目标是在保留解码整图及动态 MTP 的同时，降低混合精度 KV Cache 的管理开销、增加长历史驻留能力，并减少多个验证 token 对同一段历史 KV 的重复计算。
 
-适用范围目前限定为单张 Ascend 910B4-1、Qwen3.8-27B W8A8C8、TP1/DP1/PP1/CP1、V2 同步调度和文本推理。经过验证的是主模型 INT8 KV、草稿 Attention BF16 KV、GDN FP32 SSM 状态的混合缓存。**本方案不需要修改 CANN，也不是整个 Attention 的原生 INT8 计算。** 未重写已安装的 vLLM、vLLM-Ascend 或 CANN 文件；只有通过本实验启动器启动的进程才加载适配层。
+原始发布适用范围为单张 Ascend 910B4-1、Qwen3.8-27B W8A8C8、TP1/DP1/PP1/CP1、V2 同步调度和文本推理。2026-12-01 已在同型号双卡上验证实验性 TP2/DP1、8192 批预算及 Fold 开关，详见 [TP2 验证记录](TP2_VALIDATION.zh-CN.md)。经过验证的是主模型 INT8 KV、草稿 Attention BF16 KV、GDN FP32 SSM 状态的混合缓存。**本方案不需要修改 CANN，也不是整个 Attention 的原生 INT8 计算。** 未重写已安装的 vLLM、vLLM-Ascend 或 CANN 文件；只有通过本实验启动器启动的进程才加载适配层。
 
 ## 1. 启动方式
 
@@ -18,6 +18,15 @@ ASCEND_RT_VISIBLE_DEVICES=0 python3 examples/c8_long_context/launch.py \
 ```
 
 使用 `--help` 查看完整选项；先加入 `--verify-only` 可以只校验本地版本、源码和模型配置，不启动服务。默认 8384 的分块预算适合混合冷/暖测试；如业务主要为已驻留历史的短续算，可选 `--batch-budget 8192` 作为历史基线。`--policy /path/to/policy.json` 允许自定义动态 MTP 的选档表，格式见[动态 MTP 说明](../dynamic_mtp/README.md)及 `policy.example.json`。示例表不是对所有 C8 负载的最优策略。运行目录独立创建，保存源码核对、动态 MTP 运行态及 C8 校准参数、缓存、图回放的审计日志。
+
+实验性双卡 TP2（单服务实例）：
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1 python3 examples/c8_long_context/launch.py /path/to/C8-model \
+  --state-dir ./runs/c8-tp2 --tensor-parallel-size 2 --fold on
+```
+
+TP2 默认为 `--batch-budget 8192 --fold off`，可用 `--fold on` 显式启用双 rank Fold。当前只验证8192，不接受 TP2 的8384预算。性能复现使用固定实际 K3，提供仅含 `{"2048":{"1":3}}` 的独立 `--policy` 文件；通常部署仍使用原动态策略，不把固定K3成绩当做动态策略验收。新增入口通过主机合约检查，NPU实测由同一运行时的隔离实验入口完成。动态 Fold 尚未实现。
 
 启动器采用本实验已验证的参数组合：
 
@@ -116,7 +125,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 python3 examples/c8_long_context/launch.py \
 ## 4. 如何理解发布范围
 
 - 这是可复现的候选运行时适配，不是通用 vLLM-Ascend 正式 API。发布入口默认不捕获诊断 snapshot；历史对照的候选图仍含两个选定层的小型 snapshot 复制，正式请求关闭数值比较 marker，因此性能数据是有明确范围的参考记录，不是此发布入口重新压测的成绩。
-- 当前只验证单卡、该模型和准确的源版本；尚未验证 TP2/DP2 的组合性能、Mooncake 持久缓存与本布局的同时启用、多模态、长期实际流量或各类任务的精度。
+- 当前证据限定于该模型和准确源版本；后续 TP2 固定实际 K3 的 Fold 性能和小样本质量已见 [TP2 验证记录](TP2_VALIDATION.zh-CN.md)。完整动态 MTP × 多拓扑性能、Mooncake 持久缓存与本布局同时启用、多模态、长期流量和正式任务质量仍待验收。
 - 采用同一模型、相同负载、实际输出数、实际命中率和真实图状态核验，不使用不同精度下的理论 token 容量直接推导服务性能。
 - 外部 vLLM 改动、Ascend 改动及 CANN 边界见[跨仓库源码映射与版本记录](SOURCE_MAP.zh-CN.md)。此前未通过验证的原生全 INT8 Attention 研究不包含在此分支。
 

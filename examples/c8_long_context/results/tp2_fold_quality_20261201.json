@@ -1,0 +1,32 @@
+{
+  "scope": "screening on 24 fixed members of the previous benchmark cohort; 72 valid requests; no formal noninferiority claim",
+  "actual_prefix_hit_rate": 0,
+  "actual_mtp_target": 3,
+  "batch_budget": 8192,
+  "results": [
+    {
+      "benchmark": "LongBench-v1",
+      "matched_samples": 12,
+      "w8a8": 55.797524717956435,
+      "c8_fold_off": 55.44024230148647,
+      "c8_fold_on": 55.763131889605525,
+      "fold_vs_flat_wins_ties_losses": [
+        4,
+        7,
+        1
+      ]
+    },
+    {
+      "benchmark": "RULER-source-adapted",
+      "matched_samples": 12,
+      "w8a8": 95.0,
+      "c8_fold_off": 90.0,
+      "c8_fold_on": 99.16666666666667,
+      "fold_vs_flat_wins_ties_losses": [
+        2,
+        10,
+        0
+      ]
+    }
+  ]
+}

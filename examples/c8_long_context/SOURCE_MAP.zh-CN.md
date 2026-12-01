@@ -46,7 +46,7 @@
 | `vllm/v1/core/sched/scheduler.py` 的模块加载 | [`runtime/sitecustomize.py`](runtime/sitecustomize.py) | 只在 scheduler 原模块完成加载后安装稀疏保留 hook，避免提前导入其他需补丁的上游模块；不修改 Scheduler 的请求排序策略 |
 | `vllm/v1/core/kv_cache_coordinator.py`、`vllm/v1/core/single_type_kv_cache_manager.py`、`vllm/v1/core/block_pool.py`、`vllm/v1/kv_cache_interface.py` | [`launch.py`](launch.py) 的 `SOURCE_SHA256` 与上述 runtime hooks | 哈希校验及原生写入/布局不变量依赖。新稀疏 hook 利用原有可达状态筛选、块池分配、partial-tail 写入；不伪造未计算状态，不自行更改引用计数 |
 
-混合缓存逻辑组的物理几何仅针对本次实测 Qwen 布局。每个 manager block 1664 tokens；主 INT8 页和 GDN 页分别放在大小为 3,407,872 字节的对应槽位，草稿 BF16 页为其两倍。主 16 层和三组 GDN 共享逻辑块池的不同所有者 block ID；草稿页的物理区域独立且不与 GDN 重叠。每个物理共享逻辑块真实占 61,341,696 字节。启动期由 planner 和 worker 端两层核验实际分配，不把这几何直接推广给 TP2 或其它模型。
+混合缓存逻辑组的物理几何仅针对本次实测 Qwen 布局。每个 manager block 1664 tokens；主 INT8 页和 GDN 页分别放在大小为 3,407,872 字节的对应槽位，草稿 BF16 页为其两倍。主 16 层和三组 GDN 共享逻辑块池的不同所有者 block ID；草稿页的物理区域独立且不与 GDN 重叠。每个物理共享逻辑块真实占 61,341,696 字节。启动期由 planner 和 worker 端两层核验实际分配。实验 TP2 每 rank 的目标/GDN 页为1,703,936字节、草稿页为3,407,872字节、共享块30,670,848字节；manager页仍1664 tokens，内核页128 tokens。必须通过两 rank 真实描述及指针认证，不能推广至其它TP大小或模型。详见[最新TP2记录](TP2_VALIDATION.zh-CN.md)。
 
 稀疏保留 hook 纠正 Ascend 兼容层与 vLLM 0.30.0 配置之间的差异：旧兼容层读取移除的 `VLLM_PREFIX_CACHE_RETENTION_INTERVAL` 环境变量，导致实际保留值成为 `None`；本方案使用 `prefix_cache_retention_interval=0` 的语义边界，并在实际 `skips_eagle_block_drop` 生效的本地 reader 条件下计算合适的 replay 边界。保留权限不等于创建 KV；仍由原生 manager 在合法已计算的状态上建立缓存键。
 
