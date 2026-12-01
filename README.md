@@ -1,3 +1,5 @@
+> **实验分支 `experiments/a2-recoverssm`：** Ascend 910B4（A2）上 RecoverSSM Verify/Commit、共享预计算和连续 Decode 融合的算子原型。48 层合成 GDN 整图中，较官方 RecoverSSM 耗时降低约37–38%，状态显存节省约70–71%。尚未完成完整 vLLM 服务适配，不改变 `vllm serve` 默认行为。见 [使用说明](examples/a2_recoverssm/README.md) 和 [实测记录](examples/a2_recoverssm/validation/RESULTS.zh-CN.md)。
+
 # vLLM Ascend 0.30.0｜910B4 推理改动
 
 本 fork 的 `main` 基于官方 [v0.30.0](https://github.com/vllm-project/vllm-ascend/tree/v0.30.0)。当前集成了两项可按需启用的功能，面向 910B4-1 上的 Qwen 27B W8A8 部署。
